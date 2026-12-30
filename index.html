@@ -25,12 +25,23 @@
     <option value="รายจ่าย">รายจ่าย</option>
   </select>
 
-  <select id="category">
+<select id="category">
     <option value="อาหาร">อาหาร</option>
-    <option value="เดินทาง">เดินทาง</option>
-    <option value="สาธารณูปโภค">สาธารณูปโภค</option>
-    <option value="เงินเดือน">เงินเดือน</option>
+    <option value="ของใช้">ของใช้</option>
+    <option value="การพนัน">การพนัน</option>
+    <option value="เสื้อผ้า">เสื้อผ้า</option>
+    <option value="ยานพาหนะ">ยานพาหนะ</option>
+    <option value="ปาร์ตี้">ปาร์ตี้</option>
+    <option value="ค่าที่พัก">ค่าที่พัก</option>
+    <option value="มือถือ">มือถือ</option>
     <option value="อื่นๆ">อื่นๆ</option>
+    <option value="ส่วนตัว">ส่วนตัว</option>
+    <option value="คนรัก">คนรัก</option>
+    <option value="เดินทาง">เดินทาง</option>
+    <option value="ค่ารักษาพยาบาล">ค่ารักษาพยาบาล</option>
+    <option value="ลงทุน">ลงทุน</option>
+    <option value="เงินเดือน">เงินเดือน</option>
+    <option value="ได้ฟรี">ได้ฟรี</option>
   </select>
 
   <input type="text" id="description" placeholder="รายละเอียด เช่น ค่าข้าวกลางวัน">
@@ -43,13 +54,15 @@
   -->
   <input type="file" id="cameraInput" accept="image/*" capture="environment">
   <img id="preview" alt="ตัวอย่างรูป">
+  <div id="fileSizeInfo" style="font-size:12px;color:#555;margin-top:4px;"></div>
 
   <button onclick="submitForm()">บันทึกรายการ</button>
   <p class="status" id="status"></p>
 
   <script>
-    // ใส่ URL ของ Apps Script ที่ Deploy ไว้
     const API_URL = 'https://script.google.com/macros/s/AKfycbwlGfFp5gT2bfUmc7M35rHAA0Ng4UkTue0x-o3UbdR9RtjnC44Uyjc0mofcQr9Jd-8k/exec';
+    const TARGET_MAX_KB = 250;
+    const MAX_WIDTH = 1280;
 
     // โหลดสรุปตอนเปิดหน้า
     fetch(API_URL)
@@ -60,29 +73,54 @@
            รายจ่าย: <b>${data.expense.toLocaleString()} บาท</b> |
            คงเหลือ: <b style="color:${data.balance >= 0 ? 'green' : 'red'}">
            ${data.balance.toLocaleString()} บาท</b>`;
+      })
+      .catch(() => {
+        document.getElementById('summary').innerText = 'โหลดสรุปไม่สำเร็จ';
       });
 
-    // แสดง preview รูปที่ถ่าย
-    document.getElementById('cameraInput').addEventListener('change', function(e) {
+    // แสดง preview รูป + คำนวณขนาด KB ทันทีที่ถ่ายหรือเลือกไฟล์
+    document.getElementById('cameraInput').addEventListener('change', async function(e) {
       const file = e.target.files[0];
-      if (!file) return;
+      const preview = document.getElementById('preview');
+      const info = document.getElementById('fileSizeInfo');
+
+      if (!file) {
+        preview.style.display = 'none';
+        if (info) info.innerText = '';
+        return;
+      }
+
       const reader = new FileReader();
       reader.onload = function(evt) {
-        const preview = document.getElementById('preview');
         preview.src = evt.target.result;
         preview.style.display = 'block';
       };
       reader.readAsDataURL(file);
+
+      if (info) {
+        info.innerText = 'กำลังคำนวณขนาดรูป...';
+        try {
+          const compressed = await compressImageToKB(file, TARGET_MAX_KB, MAX_WIDTH);
+          info.innerText =
+            `ขนาดเดิม: ${(file.size / 1024).toFixed(0)} KB → หลังย่อ: ${compressed.sizeKB.toFixed(0)} KB`;
+        } catch {
+          info.innerText = `ขนาดเดิม: ${(file.size / 1024).toFixed(0)} KB (ย่อรูปไม่สำเร็จ จะส่งไฟล์เดิม)`;
+        }
+      }
     });
 
     async function submitForm() {
-      const description = document.getElementById('description').value;
+      const description = document.getElementById('description').value.trim();
       const amount = document.getElementById('amount').value;
+      const statusEl = document.getElementById('status');
 
       if (!description || !amount) {
         alert('กรุณากรอกรายละเอียดและจำนวนเงิน');
         return;
       }
+
+      statusEl.style.color = '#333';
+      statusEl.innerText = 'กำลังบันทึก...';
 
       const data = {
         type: document.getElementById('type').value,
@@ -92,33 +130,95 @@
         imageUrl: ''
       };
 
-      // อัปโหลดรูปถ้ามี
-      const file = document.getElementById('cameraInput').files[0];
-      if (file) {
-        const base64 = await toBase64(file);
-        // ส่ง base64 ไปให้ Apps Script อัปโหลดขึ้น Drive
-        const uploadRes = await fetch(API_URL, {
-          method: 'POST',
-          body: JSON.stringify({ action: 'upload', base64: base64.split(',')[1], fileName: file.name })
-        });
-        const uploadData = await uploadRes.json();
-        data.imageUrl = uploadData.url || '';
-      }
+      try {
+        const file = document.getElementById('cameraInput').files[0];
+        if (file) {
+          const compressed = await compressImageToKB(file, TARGET_MAX_KB, MAX_WIDTH);
+          const uploadRes = await fetch(API_URL, {
+            method: 'POST',
+            body: JSON.stringify({
+              action: 'upload',
+              base64: compressed.base64,
+              fileName: compressed.fileName
+            })
+          });
+          const uploadData = await uploadRes.json();
+          data.imageUrl = uploadData.url || '';
+        }
 
-      // บันทึกรายการ
-      const res = await fetch(API_URL, {
-        method: 'POST',
-        body: JSON.stringify(data)
-      });
-      const result = await res.json();
-      document.getElementById('status').innerText = result.message;
+        const res = await fetch(API_URL, {
+          method: 'POST',
+          body: JSON.stringify(data)
+        });
+        const result = await res.json();
+
+        statusEl.style.color = result.success === false ? 'red' : 'green';
+        statusEl.innerText = result.message || 'บันทึกสำเร็จ';
+      } catch (err) {
+        statusEl.style.color = 'red';
+        statusEl.innerText = 'ส่งข้อมูลไม่สำเร็จ: ' + err.message;
+      }
     }
 
-    function toBase64(file) {
+    function compressImageToKB(file, maxKB = 250, maxWidth = 1280) {
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
         reader.onerror = reject;
+        reader.onload = (e) => {
+          const img = new Image();
+          img.onerror = reject;
+          img.onload = () => {
+            let width = img.width;
+            let height = img.height;
+
+            if (width > maxWidth) {
+              height = Math.round((height * maxWidth) / width);
+              width = maxWidth;
+            }
+
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+
+            const renderWithQuality = (w, h, q) => {
+              canvas.width = w;
+              canvas.height = h;
+              ctx.clearRect(0, 0, w, h);
+              ctx.drawImage(img, 0, 0, w, h);
+              return canvas.toDataURL('image/jpeg', q);
+            };
+
+            const estimateKB = (dataUrl) => {
+              const base64 = dataUrl.split(',')[1] || '';
+              return (base64.length * 3) / 4 / 1024;
+            };
+
+            let quality = 0.85;
+            let dataUrl = renderWithQuality(width, height, quality);
+            let sizeKB = estimateKB(dataUrl);
+
+            while (sizeKB > maxKB && quality > 0.35) {
+              quality = +(quality - 0.1).toFixed(2);
+              dataUrl = renderWithQuality(width, height, quality);
+              sizeKB = estimateKB(dataUrl);
+            }
+
+            const scale = 0.8;
+            while (sizeKB > maxKB && width > 480) {
+              width = Math.round(width * scale);
+              height = Math.round(height * scale);
+              dataUrl = renderWithQuality(width, height, 0.65);
+              sizeKB = estimateKB(dataUrl);
+            }
+
+            const safeName = (file.name || 'receipt').replace(/\.[^.]+$/, '') + '.jpg';
+            resolve({
+              base64: dataUrl.split(',')[1],
+              fileName: safeName,
+              sizeKB: sizeKB
+            });
+          };
+          img.src = e.target.result;
+        };
         reader.readAsDataURL(file);
       });
     }
